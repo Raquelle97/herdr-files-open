@@ -1,6 +1,6 @@
 // files-open — a Herdr mod, derived from the shipped `files` mod (Apache-2.0).
 // Differences: colour type icons, a right-click menu (preview, open, open with…,
-// download to…, copy path), markdown rendered in place, files dropped onto the
+// download to…, copy path, delete), markdown rendered in place, files dropped onto the
 // panel uploaded into the folder shown, and double-click opening with the OS app.
 //
 // A lazy file browser for the focused pane's folder, with bounded read-only previews.
@@ -249,6 +249,55 @@ async function makeDir(dir) {
     const q = String(winpath(dir)).replace(/'/g, "''");
     await exec("powershell", ["-NoProfile", "-Command", `New-Item -ItemType Directory -Force -Path '${q}' | Out-Null`]);
   } else await exec("mkdir", ["-p", dir]);
+}
+
+// A folder takes everything under it. Roots are refused here so a bad join can
+// never wipe a drive — the tree only ever names children, and this is the backstop.
+function deletionTarget(root, rel) {
+  const relN = String(rel ?? "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  if (!relN || relN === "." || relN.split("/").includes("..")) return null;
+  const raw = String(root ?? "").replace(/\\/g, "/");
+  const basePath = raw.replace(/\/+$/, "");
+  // `/` is a real root; stripping its only slash would refuse every delete under it.
+  if (!basePath && raw !== "/") return null;
+  const full = `${basePath}/${relN}`.replace(/\/{2,}/g, "/");
+  const bare = full.replace(/\/+$/, "");
+  if (!bare || bare === "/" || /^[A-Za-z]:$/.test(bare)) return null;
+  return full;
+}
+
+// Nested picks go with their parent: deleting the folder already removes them,
+// and a second pass would only report a missing path.
+function topLevelDeletes(items) {
+  const batch = (items ?? [])
+    .filter((it) => it && it.path)
+    .map((it) => ({ path: String(it.path).replace(/\\/g, "/").replace(/\/+$/, ""), dir: !!it.dir }))
+    .filter((it) => it.path && it.path !== "." && !it.path.split("/").includes(".."));
+  const dirs = batch.filter((it) => it.dir).map((it) => it.path);
+  return batch.filter((it) => !dirs.some((d) => d !== it.path && it.path.startsWith(`${d}/`)));
+}
+
+async function removePath(path, on, isDir) {
+  const windowsRemove = async (target) => {
+    const q = String(winpath(target)).replace(/'/g, "''");
+    const ps = "$ErrorActionPreference = 'Stop'; "
+      + `Remove-Item -LiteralPath '${q}' -Force${isDir ? " -Recurse" : ""}`;
+    return exec("powershell", ["-NoProfile", "-Command", ps], { on, timeout: TRANSFER_TIMEOUT });
+  };
+  if (!on && platform() === "windows") {
+    commandFailed(await windowsRemove(path), "Delete");
+    return;
+  }
+  try {
+    const r = await exec("sh", ["-c", `${isDir ? "rm -rf --" : "rm -f --"} ${shellQuote(path)}`], { on, timeout: TRANSFER_TIMEOUT });
+    commandFailed(r, "Delete");
+  } catch (e) {
+    if (on && String(e).includes("cannot start sh: program not found")) {
+      commandFailed(await windowsRemove(path), "Delete");
+      return;
+    }
+    throw e;
+  }
 }
 
 // A size for the progress line: 812 KB, 22.4 MB, 1.3 GB.
@@ -713,7 +762,7 @@ export default class Files extends View {
   init(_props, cx) {
     // The same mod draws its context and column menus as popups; those copies hold
     // no file tree of their own.
-    if (props()?.fileMenu || props()?.colMenu) return;
+    if (props()?.fileMenu || props()?.colMenu || props()?.deleteAsk) return;
     this.saved = new Map();
     this.entries = new Map(); this.folders = new Set(); this.pending = new Set(); this.marks = {};
     // A newer version, once found, stays found: the banner sits until it is dealt with.
@@ -1363,6 +1412,106 @@ export default class Files extends View {
     });
   }
 
+  // The menu only records the ask. The confirm popup is drawn here, and the
+  // removal runs on this view after Delete is pressed — a popup closes before
+  // a long rm would finish.
+  confirmDelete(items, cx) {
+    const batch = topLevelDeletes(items);
+    if (!batch.length) return;
+    openOverlay({
+      mod: "files-open", kind: "popup", at: "pointer", width: 300,
+      props: { deleteAsk: { items: batch, root: this.root, on: this.on ?? null } },
+    });
+    cx.notify();
+  }
+
+  renderDeleteAsk(t) {
+    const m = props()?.deleteAsk;
+    if (!m) return div();
+    const items = m.items ?? [];
+    const n = items.length;
+    const only = n === 1 ? items[0] : null;
+    const name = only ? base(only.path) : "";
+    const title = only ? `Delete ${only.dir ? "folder " : ""}${name}?` : `Delete ${n} items?`;
+    const detail = only?.dir
+      ? "The folder and everything inside it will be removed. This cannot be undone."
+      : n > 1
+        ? "The selected files and folders will be removed. This cannot be undone."
+        : "This cannot be undone.";
+    const close = () => closeOverlay(props().overlay);
+    const btn = (id, label, color, run) => h_flex().id(id).h(28).px(8).rounded(7).cursor_pointer()
+      .flex_1().items_center().justify_center().text_size(12.5).text_color(color)
+      .hover(el => el.bg(t.hover).text_color(t.foreground))
+      .on_click((_e, _cx) => run())
+      .child(label);
+    return v_flex().id("files-delete-ask").w_full().p(8).gap(8).bg(t.popover).text_color(t.foreground).text_size(12.5)
+      .child(div().px(4).pt(2).font_semibold().child(title))
+      .child(div().px(4).text_size(11.5).text_color(t.dim).child(detail))
+      .child(h_flex().gap(6).pt(2)
+        .child(btn("files-delete-cancel", "Cancel", t.muted, close))
+        .child(btn("files-delete-confirm", "Delete", t.ansi1, () => {
+          this.ask({ what: "deleteGo", items, root: m.root, on: m.on });
+          close();
+        })));
+  }
+
+  forgetDeleted(paths) {
+    const hit = (p) => paths.some((d) => p === d || p.startsWith(`${d}/`));
+    if (this.file && hit(this.file)) this.show(null);
+    this.picked = (this.picked ?? []).filter((p) => !hit(p.path));
+    if (!this.picked.length) this.anchor = null;
+    if (this.selected && hit(this.selected)) { this.selected = null; this.selectedDir = null; }
+    for (const p of [...this.folders]) if (hit(p)) this.folders.delete(p);
+  }
+
+  removeListed(items, root, on, cx) {
+    if (!this.root || root !== this.root || (on ?? null) !== (this.on ?? null)) {
+      this.status = "Delete cancelled — the folder on screen changed";
+      this.failed = true;
+      cx.notify();
+      this.fade(cx);
+      return;
+    }
+    const batch = topLevelDeletes(items);
+    if (!batch.length) return;
+    const context = this.context;
+    const label = batch.length === 1 ? base(batch[0].path) : `${batch.length} items`;
+    this.hint = `Deleting ${label}…`;
+    this.status = null;
+    this.failed = false;
+    cx.notify();
+    cx.spawn(async cx => {
+      const done = [];
+      try {
+        for (const it of batch) {
+          const full = deletionTarget(root, it.path);
+          if (!full) throw new Error(`Refusing to delete ${it.path || "that path"}`);
+          await removePath(full, on, it.dir);
+          done.push(it.path);
+        }
+        if (this.current(context)) {
+          this.forgetDeleted(done);
+          this.failed = false;
+          this.statusTitle = null;
+          this.hint = null;
+          this.status = batch.length === 1 ? `Deleted ${base(batch[0].path)}` : `Deleted ${done.length} items`;
+          notify({ title: "Deleted", body: this.status, level: "success", timeout: 2400 });
+        }
+      } catch (e) {
+        if (this.current(context)) {
+          this.forgetDeleted(done);
+          this.reportFailure("Delete", e, on);
+          if (done.length) this.status = `Deleted ${done.length} of ${batch.length}. ${this.status}`;
+        }
+      } finally {
+        this.hint = null;
+        if (this.current(context)) this.refresh(cx);
+        cx.notify();
+        this.fade(cx, this.failed ? 12000 : 4200);
+      }
+    });
+  }
+
   // The context menu itself: a popup drawn by this same mod, one row per action.
   menuFor(path, dir, cx) {
     const group = (this.picked ?? []).some((p) => p.path === path) && this.picked.length > 1;
@@ -1383,10 +1532,10 @@ export default class Files extends View {
   renderMenu(t) {
     const m = props()?.fileMenu;
     if (!m) return div();
-    const item = (id, label, what) => h_flex().id(`fm-${id}`).h(30).px(9).rounded(7).items_center().cursor_pointer()
+    const item = (id, label, what, color) => h_flex().id(`fm-${id}`).h(30).px(9).rounded(7).items_center().cursor_pointer()
       .hover(el => el.bg(t.hover))
       .on_click((_e, _cx) => { this.ask({ what, path: m.path, dir: m.dir, items: m.items, root: m.root, on: m.on }); closeOverlay(props().overlay); })
-      .child(div().flex_1().min_w(0).truncate().child(label));
+      .child(div().flex_1().min_w(0).truncate().when(Boolean(color), el => el.text_color(color)).child(label));
     const n = m.count > 1 ? m.count : 0;
     return v_flex().id("files-menu").w_full().p(4).bg(t.popover).text_color(t.foreground).text_size(12.5)
       .child(div().px(9).pt(3).pb(6).text_size(11).text_color(t.dim).truncate().child(n ? `${n} items` : m.name))
@@ -1396,7 +1545,8 @@ export default class Files extends View {
       .child(item("download", n ? `Download ${n} items` : (m.dir ? "Download folder" : "Download"), "download"))
       .child(item("downloadto", n ? `Download ${n} items to…` : (m.dir ? "Download folder to…" : "Download to…"), "downloadto"))
       .when(!n && m.dir, el => el.child(item("upload", "Upload files here…", "upload")))
-      .when(!n, el => el.child(item("copy", "Copy path", "copy")));
+      .when(!n, el => el.child(item("copy", "Copy path", "copy")))
+      .child(item("delete", n ? `Delete ${n} items` : (m.dir ? "Delete folder" : "Delete"), "delete", t.ansi1));
   }
 
   // A popup cannot finish an scp or a picker after it closes, and it draws in a
@@ -1416,6 +1566,8 @@ export default class Files extends View {
     else if (it.what === "downloadto") this.downloadMany(it.items?.length ? it.items : [{ path, dir: !!it.dir }], cx, true);
     else if (it.what === "upload") this.startUpload(cx, path);
     else if (it.what === "copy") this.copyPath(path, cx);
+    else if (it.what === "delete") this.confirmDelete(it.items?.length ? it.items : [{ path, dir: !!it.dir }], cx);
+    else if (it.what === "deleteGo") this.removeListed(it.items, it.root, it.on, cx);
     else if (it.what === "coltoggle" && COL_DEFS.includes(it.key)) this.toggleCol(it.key, cx);
     else if (it.what === "colmove" && COL_DEFS.includes(it.key)) this.moveCol(it.key, it.dir, cx);
   }
@@ -1432,7 +1584,7 @@ export default class Files extends View {
   reportFailure(action, e, machine) {
     const detail = String(e?.message || e || "Unknown error")
       .replace(/^Error:\s*/i, "")
-      .replace(/^(Download|Upload):\s*/i, "")
+      .replace(/^(Download|Upload|Delete):\s*/i, "")
       .replace(/^scp:\s*/i, "")
       .trim()
       .split(/\r?\n/)[0]
@@ -1641,6 +1793,7 @@ export default class Files extends View {
     const t = theme();
     if (props()?.fileMenu) return this.renderMenu(t);
     if (props()?.colMenu) return this.renderColMenu(t);
+    if (props()?.deleteAsk) return this.renderDeleteAsk(t);
     if (key() !== this.context?.key) this.refresh(cx);
     return v_flex().id("files").size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13)
       .on_drop((event, cx) => this.upload(event.paths, cx, this.selectedDir ? this.selected ?? "" : ""))
@@ -1678,6 +1831,10 @@ export default class Files extends View {
           .text_color(t.accent).hover(s => s.text_color(t.foreground))
           .on_click((_e, cx) => { cx.stop_propagation(); this.downloadMany(this.picked.map((p) => ({ path: p.path, dir: !!p.dir })), cx, false); })
           .child(this.picked.length > 1 ? `Download ${this.picked.length}` : "Download")))
+        .when(!this.file && (this.picked?.length > 0), el => el.child(div().id("files-delete").px(4).cursor_pointer().text_size(11.5)
+          .text_color(t.ansi1).hover(s => s.text_color(t.foreground))
+          .on_click((_e, cx) => { cx.stop_propagation(); this.confirmDelete(this.picked, cx); })
+          .child(this.picked.length > 1 ? `Delete ${this.picked.length}` : "Delete")))
         .when(!this.file, el => el.child(div().id("files-upload").px(4).cursor_pointer().text_size(11.5)
           .text_color(t.muted).hover(s => s.text_color(t.foreground))
           .on_click((_e, cx) => this.startUpload(cx)).child("Upload")))

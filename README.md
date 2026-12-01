@@ -49,8 +49,11 @@ yourself — a block whose content is `{ "mod": "files-open" }`.
 - click a pdf, image, docx, zip… to just select it — it needs a double-click or the menu
 - **double-click** any file to open it in the OS default app
 - **right-click** a row: Preview, Open with default app, Open with…, Download,
-  Download to…, Copy path (folders: Download folder, Download folder to…,
-  Upload files here…, Copy path) — a folder comes down whole, subfolders included
+  Download to…, Copy path, Delete (folders: Download folder, Download folder to…,
+  Upload files here…, Copy path, Delete folder) — a folder comes down whole, subfolders
+  included. Delete asks first; a file is removed, a folder goes with everything inside
+  it, and neither can be undone. A multi-selection shows `Delete N` in the header and
+  `Delete N items` in the menu; entries inside a selected folder are not deleted twice
 - **`Upload` in the header**, or `Upload files here…`, picks files from this computer and copies
   them into the folder on screen — over scp when the pane is on another machine
 - **drag files or folders onto the panel** to upload them; with a folder row selected they
@@ -139,7 +142,8 @@ finished download opens the folder in the file manager.
 
 ## Limits
 
-- it lists, previews, opens, uploads and downloads copies; it does not rename or delete
+- it lists, previews, opens, uploads, downloads copies and deletes; it does not rename.
+  Delete is permanent — nothing is moved to the trash
 - 500 entries per folder, 5 000 across the tree, 400 KB per preview
 - a remote preview reads the file over that machine's channel; long files are truncated
 - binary files are reported as such instead of decoded

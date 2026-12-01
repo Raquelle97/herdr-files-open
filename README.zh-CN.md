@@ -44,8 +44,10 @@ Herdr 第一次看到该目录时会把它停靠在右侧（`mod.json` 里写着
 - 点 pdf、图片、docx、压缩包……只是选中它——打开需要双击或走右键菜单
 - **双击**任意文件，用系统默认程序打开
 - **右键**某一行：Preview、Open with default app、Open with…、Download、Download to…、
-  Copy path（文件夹则是：Download folder、Download folder to…、Upload files here…、Copy path）——
-  文件夹会整体下载，包含所有子目录
+  Copy path、Delete（文件夹则是：Download folder、Download folder to…、Upload files here…、
+  Copy path、Delete folder）——文件夹会整体下载，包含所有子目录。Delete 会先确认；
+  确认后文件直接删除，文件夹连同里面的内容一起删除，不能撤销。多选时标题栏和菜单都是
+  `Delete N items`，选中的文件夹里的条目不会再删第二遍
 - **标题栏的 `Upload`** 或 `Upload files here…`：从本机挑文件，复制到面板当前显示的目录里；
   终端在远程机器上时走 scp
 - **把文件或文件夹拖到面板上**即上传；若某一行文件夹是选中的，就落进那个文件夹
@@ -124,7 +126,7 @@ Herdr 第一次看到该目录时会把它停靠在右侧（`mod.json` 里写着
 
 ## 限制
 
-- 它只负责列出、预览、打开、上传和下载副本；不改名、不删除
+- 它负责列出、预览、打开、上传、下载副本和删除；不改名。删除是永久的，不进回收站
 - 每个文件夹 500 项，整棵树 5 000 项，单次预览 400 KB
 - 远程预览通过该机器的通道读取文件；超长文件会被截断
 - 二进制文件只标注类型，不做解码
