@@ -74,6 +74,47 @@ const iconOf = (path) => {
 const iconSvg = (kind) =>
   kind.startsWith("folder") ? `${ICON_DIR}/${kind}.svg` : `${ICON_DIR}/file-${kind}.svg`;
 
+// Header controls. One icon set (Tabler, MIT) for the things you can click, kept apart
+// from the coloured file-type artwork above: `svg()` is a theme-coloured mask, so each
+// file is written once and takes the colour of the button it sits in.
+const UI_ICONS = "mods/files-open/icons";
+const icon = (name, size = 14) => svg(`${UI_ICONS}/${name}.svg`).size(size).flex_none();
+
+// A theme colour at partial alpha, for a pill's soft fill. `theme()` hands out
+// `#rrggbb` (sometimes `#rgb`); anything else falls back to the caller's neutral.
+const tint = (hex, aa) => {
+  const h = String(hex ?? "").replace("#", "");
+  const full = h.length === 3 ? h.replace(/./g, (c) => c + c) : h;
+  return /^[0-9a-f]{6}$/i.test(full) ? `#${full}${aa}` : null;
+};
+
+// One pill: an icon, an optional label, and a press that never reaches the card behind
+// it. `small` is the same shape at the progress row's height.
+function pillBtn(t, { id, name, label, tip, color, bg, border, small, onClick }) {
+  return h_flex().id(id).flex_none().h(small ? 20 : 26).px(!label ? 6 : (small ? 7 : 9))
+    .gap(small ? 4 : 5).rounded_full().items_center().cursor_pointer()
+    .text_size(small ? 11 : 11.5).text_color(color)
+    .when(Boolean(bg), (el) => el.bg(bg))
+    .when(Boolean(border), (el) => el.border_1().border_color(border))
+    .hover((el) => el.opacity(0.85))
+    .tooltip(tip ?? label).accessibility_label(tip ?? label)
+    .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+    .on_click((_e, cx) => { cx.stop_propagation(); onClick(cx); })
+    .child(icon(name, small ? 10 : 14))
+    .when(Boolean(label), (el) => el.child(div().flex_none().child(label)));
+}
+
+// A borderless square for the arrows: no text, so the tooltip and the screen-reader
+// label are the only names it has. A disabled one keeps the muted grey and no hover.
+function iconBtn(t, { id, name, tip, color, disabled, onClick }) {
+  return h_flex().id(id).flex_none().w(26).h(26).rounded(6).items_center().justify_center()
+    .cursor_pointer().text_color(disabled ? t.border : (color ?? t.muted))
+    .tooltip(tip).accessibility_label(tip)
+    .when(!disabled, (el) => el.hover((s) => s.bg(t.hover).text_color(t.foreground)))
+    .on_click((_e, cx) => { if (!disabled) onClick(cx); })
+    .child(icon(name, 15));
+}
+
 
 async function launch(local) {
   if (platform() === "windows") await exec("explorer.exe", [winpath(local)]);
@@ -792,6 +833,9 @@ export default class Files extends View {
     // is the row a Shift-click extends from. One download runs at a time.
     this.picked = [];
     this.anchor = null;
+    // Whether the header has room for labels, measured from the card's own width: a
+    // narrow panel keeps the same pills and drops only the words.
+    this.tight = false;
     this.queue = [];
     this.pumping = false;
     this.active = null;
@@ -1342,15 +1386,14 @@ export default class Files extends View {
       ? div().absolute().top(0).left(0).h_full().w(96).rounded_full().bg(t.ansi2)
           .loop("left", { from: -96, to: 336, period: 1400, easing: "ease-in-out" })
       : div().h_full().rounded_full().bg(t.ansi2).w(`${pct.toFixed(1)}%`).transition("width", { duration: 240, easing: "ease-out" });
-    const stop = (_e, cx) => cx.stop_propagation();
     return v_flex().flex_none().px(12).py(6).gap(5).border_b(1).border_color(t.border)
       .child(h_flex().items_center().gap(8)
         .child(div().flex_1().min_w(0).text_size(11).text_color(t.dim).truncate().child(detail ? `${job.label}${wait} · ${detail}` : `${job.label}${wait}`))
-        .child(div().id("files-job-stop").flex_none().px(6).cursor_pointer().text_size(11).text_color(t.ansi1)
-          .hover(s => s.text_color(t.foreground))
-          .on_mouse_down("left", stop)
-          .on_click((_e, cx) => this.stopJob(cx))
-          .child("Stop")))
+        .child(pillBtn(t, {
+          id: "files-job-stop", name: "square-filled", label: "Stop", small: true,
+          color: t.ansi1, bg: tint(t.ansi1, "2a") ?? t.hover,
+          onClick: (cx) => this.stopJob(cx),
+        })))
       .child(div().h(3).w_full().rounded_full().relative().overflow_hidden().bg(t.border).child(fill));
   }
 
@@ -1796,6 +1839,12 @@ export default class Files extends View {
     if (props()?.deleteAsk) return this.renderDeleteAsk(t);
     if (key() !== this.context?.key) this.refresh(cx);
     return v_flex().id("files").size_full().min_h(0).rounded(10).overflow_hidden().bg(t.background).border_1().border_color(t.border).text_color(t.foreground).text_size(13)
+      // The pill labels are the first thing to go when the panel is narrow: measured on
+      // the card itself, which is the only element that knows how wide the pane is.
+      .on_size_change((s, cx) => {
+        const tight = s.width < 300;
+        if (tight !== this.tight) { this.tight = tight; cx.notify(); }
+      })
       .on_drop((event, cx) => this.upload(event.paths, cx, this.selectedDir ? this.selected ?? "" : ""))
       // A header drag released anywhere else in the card is dropped, not left holding
       // a column: the next hover would otherwise move it again.
@@ -1813,33 +1862,50 @@ export default class Files extends View {
         if (to && to !== this.dragCol) this.dropCol(to, cx);
         else { this.dragCol = null; this.overCol = null; cx.notify(); }
       })
-      .child(h_flex().h(42).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border)
-        .when(Boolean(this.file), el => el.child(div().id("files-back").w(20).cursor_pointer().text_color(t.muted).on_click((_e, cx) => { this.show(null); cx.notify(); }).child("←")))
+      .child(h_flex().h(42).flex_none().px(10).gap(6).items_center().border_b(1).border_color(t.border)
+        .when(Boolean(this.file), el => el.child(iconBtn(t, {
+          id: "files-back", name: "arrow-left", tip: "Back", color: t.muted,
+          onClick: (cx) => { this.show(null); cx.notify(); },
+        })))
         .when(Boolean(this.file), el => el.child(image(iconSvg(iconOf(this.file))).w(15).h(15).flex_none()))
         // The cat is the panel's mark; the word still says what it is, and both fit in
         // the 42 px header at a panel that is often half a screen wide.
         .child(div().id("files-logo").flex_none().child(image("mods/files-open/logo.png").w(24).h(24)))
         .child(div().font_semibold().child("Files"))
-        .when(Boolean(this.baseCwd) && this.root !== this.baseCwd, el => el.child(div().id("files-home").px(3).cursor_pointer()
-          .text_color(t.muted).hover(s => s.text_color(t.foreground))
-          .on_click((_e, cx) => this.jumpTo(this.baseCwd, cx)).child("↩")))
-        .when(!this.file, el => el.child(div().id("files-up").px(3).cursor_pointer()
-          .text_color(parentOf(this.root) ? t.muted : t.border).hover(s => s.text_color(t.foreground))
-          .on_click((_e, cx) => this.goUp(cx)).child("↑")))
+        .when(Boolean(this.baseCwd) && this.root !== this.baseCwd, el => el.child(iconBtn(t, {
+          id: "files-home", name: "home", tip: "Back to start folder",
+          onClick: (cx) => this.jumpTo(this.baseCwd, cx),
+        })))
+        .when(!this.file, el => el.child(iconBtn(t, {
+          id: "files-up", name: "arrow-up", tip: "Up one level",
+          disabled: !parentOf(this.root),
+          onClick: (cx) => this.goUp(cx),
+        })))
         .child(this.pathLine(t, cx))
-        .when(!this.file && (this.picked?.length > 0), el => el.child(div().id("files-download").px(4).cursor_pointer().text_size(11.5)
-          .text_color(t.accent).hover(s => s.text_color(t.foreground))
-          .on_click((_e, cx) => { cx.stop_propagation(); this.downloadMany(this.picked.map((p) => ({ path: p.path, dir: !!p.dir })), cx, false); })
-          .child(this.picked.length > 1 ? `Download ${this.picked.length}` : "Download")))
-        .when(!this.file && (this.picked?.length > 0), el => el.child(div().id("files-delete").px(4).cursor_pointer().text_size(11.5)
-          .text_color(t.ansi1).hover(s => s.text_color(t.foreground))
-          .on_click((_e, cx) => { cx.stop_propagation(); this.confirmDelete(this.picked, cx); })
-          .child(this.picked.length > 1 ? `Delete ${this.picked.length}` : "Delete")))
-        .when(!this.file, el => el.child(div().id("files-upload").px(4).cursor_pointer().text_size(11.5)
-          .text_color(t.muted).hover(s => s.text_color(t.foreground))
-          .on_click((_e, cx) => this.startUpload(cx)).child("Upload")))
-        .when(Boolean(this.file), el => el.child(div().id("files-open-ext").px(6).cursor_pointer().text_color(t.muted).hover(s => s.text_color(t.foreground))
-          .on_click((_e, cx) => this.handOff(this.file, cx)).child("↗"))))
+        // Labels vanish before the path box does: below 300 px the pills keep their
+        // colour and icon, and the tooltip carries the word.
+        .when(!this.file && (this.picked?.length > 0), el => el.child(pillBtn(t, {
+          id: "files-download", name: "download", tip: "Download",
+          label: this.tight ? "" : (this.picked.length > 1 ? `Download ${this.picked.length}` : "Download"),
+          color: t.accent, bg: tint(t.accent, "2e") ?? t.hover,
+          onClick: (cx) => this.downloadMany(this.picked.map((p) => ({ path: p.path, dir: !!p.dir })), cx, false),
+        })))
+        .when(!this.file && (this.picked?.length > 0), el => el.child(pillBtn(t, {
+          id: "files-delete", name: "trash", tip: "Delete",
+          label: this.tight ? "" : (this.picked.length > 1 ? `Delete ${this.picked.length}` : "Delete"),
+          color: t.ansi1, bg: tint(t.ansi1, "2e") ?? t.hover,
+          onClick: (cx) => this.confirmDelete(this.picked, cx),
+        })))
+        .when(!this.file, el => el.child(pillBtn(t, {
+          id: "files-upload", name: "upload", tip: "Upload",
+          label: this.tight ? "" : "Upload",
+          color: t.muted, border: t.border,
+          onClick: (cx) => this.startUpload(cx),
+        })))
+        .when(Boolean(this.file), el => el.child(iconBtn(t, {
+          id: "files-open-ext", name: "external-link", tip: "Open in default app",
+          onClick: (cx) => this.handOff(this.file, cx),
+        }))))
       .when(Boolean(this.update), el => el.child(this.renderUpdate(t, cx)))
       .when(Boolean(this.status || this.hint), el => el.child(this.failed
         ? v_flex().id("files-failure").px(12).py(8).gap(2).flex_none().border_b(2).border_color(t.ansi1).bg(t.raised)

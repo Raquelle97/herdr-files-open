@@ -33,13 +33,13 @@ yourself — a block whose content is `{ "mod": "files-open" }`.
 ## Use
 
 - click a folder to expand it, again to close; **double-click** a folder to walk into it —
-  it becomes the root of the tree, the header reads `…/name`, and `↑` beside it leads back
-  out (the folder just left re-opens and is selected)
+  it becomes the root of the tree, the header reads `…/name`, and the up-arrow button beside
+  it leads back out (the folder just left re-opens and is selected)
 - click a text file to preview it in the panel; markdown renders as markdown
 - **click the path in the header** and it turns into a box: type an absolute path, `~`, or
   a name relative to the folder on screen, then Enter. A path to a file opens its folder
   with that file previewed. While the tree sits somewhere else the header reads `…/name`
-  and a `↩` next to `Files` takes it back to the pane's own folder
+  and a home button next to `Files` takes it back to the pane's own folder
 - a path it cannot use says why: `Not found: …`, `Permission denied: …`, `Not a folder: …`
   in red under the header for a few seconds, with the tree left where it was; an empty
   folder simply reads `This folder is empty`
@@ -54,13 +54,15 @@ yourself — a block whose content is `{ "mod": "files-open" }`.
   included. Delete asks first; a file is removed, a folder goes with everything inside
   it, and neither can be undone. A multi-selection shows `Delete N` in the header and
   `Delete N items` in the menu; entries inside a selected folder are not deleted twice
-- **`Upload` in the header**, or `Upload files here…`, picks files from this computer and copies
+- **`Upload` in the header** (a pill that collapses to its icon on a narrow panel), or
+  `Upload files here…`, picks files from this computer and copies
   them into the folder on screen — over scp when the pane is on another machine
 - **drag files or folders onto the panel** to upload them; with a folder row selected they
   land inside that folder
 - a copy in flight draws a bar under the header — filled by how much of the destination has
   arrived ("Downloading data · 5.6 MB of 22.4 MB"), or a sliding highlight while the size
-  is still unknown; uploads count items
+  is still unknown; uploads count items. A red `Stop` pill at its right end cancels the
+  transfer; clicking it does not touch the row selection
 - uploads and downloads never overwrite: a clash becomes `name (1).ext`
 - a finished download opens the folder it landed in (Finder selects the file itself;
   `"reveal": false` turns this off)
@@ -151,6 +153,12 @@ finished download opens the folder in the file manager.
 
 ## Icons
 
+The header's navigation and action glyphs live in `mods/files-open/icons/*.svg` — Tabler
+(ISC), 24-unit grid, drawn as a theme-tinted mask with `svg()`, so `text_color` recolours
+them and one file serves both themes. They are inlined by the `icon()` helper in `main.js`;
+`pillBtn()` / `iconBtn()` build the capsules (26 px tall, 14 px glyph, label hidden below a
+300 px panel) and `tint()` makes the light fill behind them.
+
 `mods/files-open/ftypes/*.svg` — 21 file families plus closed and open folders. They are
 full-colour SVGs loaded with `image()`; `svg()` would use them as a theme-tinted mask and
 flatten every colour. To map more extensions, extend `EXT_ICON` (by extension) or
@@ -168,4 +176,5 @@ you change a colour.
 ## Licence
 
 Apache-2.0, see [LICENSE](LICENSE). This is a derivative of the `files` mod that ships
-with Herdr (Apache-2.0); the chevrons are Lucide icons (ISC).
+with Herdr (Apache-2.0); the chevrons are Lucide icons (ISC) and the header glyphs are
+Tabler icons (MIT).
