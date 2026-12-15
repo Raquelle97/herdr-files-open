@@ -3,8 +3,9 @@
 English | [简体中文](README.zh-CN.md)
 
 A Herdr panel: the file tree of the folder the focused pane is in, with a colour icon
-per file type. Text files preview in place. Anything the editor can't show (html, pdf,
-images, office, archives) opens in your OS default app — at once for a local folder, or
+per file type. Text files preview in place, and so do common images (png, jpg, gif,
+webp, svg, bmp, ico, tif). Anything the panel can't draw (pdf, avif, heic, office,
+archives) opens in your OS default app — at once for a local folder, or
 after pulling it down when the pane is on a remote machine. Files go up by button or by
 drag and drop, and come down the same way, without ever overwriting what is there.
 
@@ -35,7 +36,9 @@ yourself — a block whose content is `{ "mod": "files-open" }`.
 - click a folder to expand it, again to close; **double-click** a folder to walk into it —
   it becomes the root of the tree, the header reads `…/name`, and the up-arrow button beside
   it leads back out (the folder just left re-opens and is selected)
-- click a text file to preview it in the panel; markdown renders as markdown
+- click a text file to preview it in the panel; markdown renders as markdown, and an
+  image (png, jpg, gif, webp, svg, bmp, ico, tif) draws in the panel. A remote image is
+  copied into the app cache first. avif and heic still open in the OS app
 - **click the path in the header** and it turns into a box: type an absolute path, `~`, or
   a name relative to the folder on screen, then Enter. A path to a file opens its folder
   with that file previewed. While the tree sits somewhere else the header reads `…/name`
@@ -46,7 +49,7 @@ yourself — a block whose content is `{ "mod": "files-open" }`.
 - `~` is the home of **the machine the panel is looking at**: this computer for a local
   pane, and for a remote one the far side is asked once over the same channel the listings
   use — so a container whose `~` differs from what `ssh` reports still lands right
-- click a pdf, image, docx, zip… to just select it — it needs a double-click or the menu
+- click a pdf, docx, zip, avif, heic… to just select it — it needs a double-click or the menu
 - **double-click** any file to open it in the OS default app
 - **right-click** a row: Preview, Open with default app, Open with…, Download,
   Download to…, Copy path, Delete (folders: Download folder, Download folder to…,
@@ -146,7 +149,7 @@ finished download opens the folder in the file manager.
 
 - it lists, previews, opens, uploads, downloads copies and deletes; it does not rename.
   Delete is permanent — nothing is moved to the trash
-- 500 entries per folder, 5 000 across the tree, 400 KB per preview
+- 500 entries per folder, 5 000 across the tree, 400 KB per text preview, 20 MB per image
 - a remote preview reads the file over that machine's channel; long files are truncated
 - binary files are reported as such instead of decoded
 - a drop has to land on the panel itself; anywhere else it is Herdr's own drop
