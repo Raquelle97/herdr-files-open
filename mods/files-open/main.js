@@ -4,18 +4,21 @@
 // panel uploaded into the folder shown, and double-click opening with the OS app.
 //
 // A lazy file browser for the focused pane's folder, with bounded read-only previews.
-// Files the editor can't preview (pdf, images, office, archives) open with the
-// system default app instead — locally at once, or after downloading from that machine.
-// html is drawn as a page, not as source in the text editor.
+// Text, markdown, html and common images preview in the panel. Files the editor
+// can't draw (pdf, avif, heic, office, archives) open with the system default app
+// instead — locally at once, or after downloading from that machine.
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState, TextView, Input, InputState } from "gpui-base";
 import { spaces, panes, focused, exec, readTextFile, writeTextFile, watchFolder, theme, settings, window, home, appHome, notify,
   props, openOverlay, closeOverlay, pickFolder, setShared, shared } from "herdr";
+import { bytesFromBase64, cacheFileName, cacheRelative, fitImage, imagePixels, imageSizeError, isPreviewImage } from "./image-preview.js";
 
 // Extensions that are far better in a real viewer than as syntax-highlighted text.
+// png/jpg/gif/webp/svg and the other formats in image-preview.js are drawn here.
+// avif and heic stay external: nothing in this host path is known to decode them.
 const EXTERNAL = new Set([
   "pdf",
-  "png", "jpg", "jpeg", "gif", "webp", "svg", "ico", "bmp", "tif", "tiff", "avif", "heic",
+  "avif", "heic",
   "mp4", "webm", "mov", "mkv", "mp3", "wav", "flac", "ogg",
   "docx", "doc", "xlsx", "xls", "pptx", "ppt", "odt", "ods", "odp", "rtf", "epub",
   "zip", "7z", "rar", "gz", "tgz", "bz2", "xz", "tar", "exe", "msi", "iso", "dmg",
@@ -586,6 +589,67 @@ async function copyInto(src, dir, dest) {
   const landed = (r.stdout || "").trim() || to;
   if (!(await localExists(landed))) throw new Error(`Download failed: ${landed} is not on this computer`);
   return landed;
+}
+
+// `image()` resolves against the Herdr application root, not the file the user
+// clicked, so a preview is a copy under data/ (outside this mod: a write inside
+// the mod folder reloads it). The copy is skipped when that name is already there.
+async function fileStamp(abs, on) {
+  let text = "";
+  if (on) {
+    const r = await exec("sh", ["-c", `stat -c '%s %Y' ${shellQuote(abs)}`], { on, timeout: 60000 });
+    commandFailed(r, "Preview");
+    text = r.stdout;
+  } else if (platform() === "windows") {
+    const q = String(winpath(abs)).replace(/'/g, "''");
+    const ps = "$i = Get-Item -LiteralPath '" + q + "'; "
+      + "$u = [int64](New-TimeSpan -Start ([datetime]'1970-01-01Z') -End $i.LastWriteTimeUtc).TotalSeconds; "
+      + "'{0} {1}' -f $i.Length, $u";
+    const r = await exec("powershell", ["-NoProfile", "-Command", ps]);
+    commandFailed(r, "Preview");
+    text = r.stdout;
+  } else {
+    const r = await exec("sh", ["-c", 'stat -c "%s %Y" "$1" 2>/dev/null || stat -f "%z %m" "$1"', "stamp", abs]);
+    commandFailed(r, "Preview");
+    text = r.stdout;
+  }
+  const [size, mtime] = String(text || "").trim().split(/\s+/).map((n) => Number(n));
+  if (!Number.isFinite(size)) throw new Error("Cannot preview this image");
+  return { size, mtime: Number.isFinite(mtime) ? mtime : 0 };
+}
+
+async function readHead(abs) {
+  let b64 = "";
+  if (platform() === "windows") {
+    const q = String(winpath(abs)).replace(/'/g, "''");
+    const ps = "$fs = [IO.File]::OpenRead('" + q + "'); "
+      + "try { $n = [Math]::Min(65536, [int]$fs.Length); $buf = New-Object byte[] $n; "
+      + "[void]$fs.Read($buf, 0, $n); [Convert]::ToBase64String($buf) } finally { $fs.Close() }";
+    const r = await exec("powershell", ["-NoProfile", "-Command", ps]);
+    commandFailed(r, "Preview");
+    b64 = r.stdout;
+  } else {
+    const r = await exec("sh", ["-c", 'dd if="$1" bs=65536 count=1 2>/dev/null | base64 | tr -d "\\n\\r"', "head", abs]);
+    commandFailed(r, "Preview");
+    b64 = r.stdout;
+  }
+  return bytesFromBase64(b64);
+}
+
+async function stagePreviewImage(abs, on) {
+  const stamp = await fileStamp(abs, on);
+  const why = imageSizeError(stamp.size);
+  if (why) throw new Error(why);
+  const name = cacheFileName(abs, stamp.size, stamp.mtime);
+  const dir = `${appHome()}/data/files-open-cache`;
+  const dest = `${dir}/${name}`;
+  await makeDir(dir);
+  if (!(await localExists(dest))) {
+    if (on) await scpDown(on, abs, dest, false, null);
+    else await copyInto(abs, dir, dest);
+  }
+  const pixels = imagePixels(await readHead(dest), extOf(abs));
+  return { rel: cacheRelative(name), width: pixels?.width ?? 0, height: pixels?.height ?? 0 };
 }
 
 // scp a remote file or folder down to `dir`, never overwriting; returns the local path.
@@ -1642,14 +1706,33 @@ export default class Files extends View {
   }
 
   show(path, cx) {
-    this.code?.release(); this.code = null; this.md = null; this.html = null;
+    this.code?.release(); this.code = null; this.md = null; this.html = null; this.image = null; this.imageNat = null;
     this.file = path; this.fileError = null; this.hint = null;
     if (!path || !cx) return;
     const context = this.context, root = this.root, on = this.on;
     if (isExternal(path)) {
-      // A pdf or an image is not opened by merely landing on it; a double-click
-      // or the menu does that, and the tree stays where it is.
+      // A pdf, avif, heic or other external type is not opened by merely landing
+      // on it; a double-click or the menu does that, and the tree stays where it is.
       this.file = null;
+      return;
+    }
+    if (isPreviewImage(path)) {
+      if (on) this.hint = `Downloading from ${on}…`;
+      cx.spawn(async cx => {
+        try {
+          const staged = await stagePreviewImage(`${root}/${path}`, on);
+          if (this.file !== path || !this.current(context)) return;
+          this.image = staged.rel;
+          this.imageNat = { w: staged.width, h: staged.height };
+          this.hint = null;
+        } catch (e) {
+          if (this.file === path && this.current(context)) {
+            const msg = String(e?.message || e);
+            this.fileError = /too large/i.test(msg) ? "Image is too large to preview · double-click to open it" : "Cannot preview this image";
+            this.hint = null;
+          }
+        } finally { cx.notify(); }
+      });
       return;
     }
     cx.spawn(async cx => {
@@ -1843,7 +1926,8 @@ export default class Files extends View {
       // the card itself, which is the only element that knows how wide the pane is.
       .on_size_change((s, cx) => {
         const tight = s.width < 300;
-        if (tight !== this.tight) { this.tight = tight; cx.notify(); }
+        const paneW = s.width;
+        if (tight !== this.tight || paneW !== this.paneW) { this.tight = tight; this.paneW = paneW; cx.notify(); }
       })
       .on_drop((event, cx) => this.upload(event.paths, cx, this.selectedDir ? this.selected ?? "" : ""))
       // A header drag released anywhere else in the card is dropped, not left holding
@@ -1927,14 +2011,20 @@ export default class Files extends View {
           .text_color(this.error ? t.ansi1 : t.dim)
           .child(this.error || (this.loading ? "Loading files…" : !this.root ? "No folder" : "This folder is empty"))))
         .when(this.limited, el => el.child(div().p(8).text_size(11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total")))))
-      .when(Boolean(this.file), el => el.child(
-        this.html != null
+      .when(Boolean(this.file), el => {
+        if (this.image) {
+          const fitted = fitImage(this.imageNat?.w, this.imageNat?.h, this.paneW);
+          return el.child(v_flex().id("files-image").flex_1().min_h(0).overflow_y_scrollbar().items_center().justify_center().p(12)
+            .child(image(this.image).w(fitted.w).h(fitted.h).flex_none()));
+        }
+        return el.child(this.html != null
           ? div().id("files-html").flex_1().min_h(0).overflow_y_scrollbar()
               .child(TextView.html(`files-html:${this.file}`, this.html).selectable(true).scrollable(true))
           : this.md != null
           ? div().id("files-md").flex_1().min_h(0).overflow_y_scrollbar().px(14).py(10).text_size(13)
               .child(TextView.markdown(`files-md:${this.file}`, this.md).selectable(true).scrollable(true))
           : this.code ? Editor.new(this.code).flex_1().min_h(0)
-          : div().p(12).text_color(t.dim).child(this.hint || this.fileError || "Loading file…")));
+          : div().p(12).text_color(t.dim).child(this.hint || this.fileError || "Loading file…"));
+      });
   }
 }

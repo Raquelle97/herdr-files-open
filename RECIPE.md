@@ -1,7 +1,7 @@
 # Files Open
 
 A file tree for the folder of the focused pane, with a colour icon per file type. Text
-files preview inside the panel; everything else (html, pdf, images, office, archives)
+files and common images preview inside the panel; everything else (pdf, avif, heic, office, archives)
 opens in the OS default app, downloading it first when the pane is on a remote machine.
 Expanding a folder lists it then and there, right-click copies the absolute path.
 
@@ -63,10 +63,13 @@ case-insensitively with digits as numbers (`file2` before `file10`); `.git` is h
 - Clicking a text file reads it over that machine's channel and shows it in a read-only
   `Editor` with the theme's syntax colours; over 400 KB it is cut with "… (file
   truncated)". A file with a NUL byte says "Binary file · no text preview".
-- Clicking a type in the external list (html, pdf, images, audio, video, office, archives,
+- Clicking a type in the external list (pdf, avif, heic, audio, video, office, archives,
   executables) hands it to the OS: `explorer.exe`, `open` or `xdg-open`. A local file is
   opened where it is; a remote one is first `scp`-ed to the cache folder (see below) — the
   header says so while it runs.
+- Clicking a png, jpg, gif, webp, svg, bmp, ico or tif copies it under the app's
+  `data/files-open-cache` (a remote file is fetched first) and draws it with `image()`,
+  scaled to the pane width. avif and heic stay on the external list.
 - Right-click on a row opens this mod's own 236 px popup, one row per action: Preview,
   Open with default app, Open with…, Download, Download to…, Copy path for a file;
   Download folder, Download folder to…, Upload files here…, Copy path for a folder.
@@ -188,7 +191,7 @@ standard library only).
   sets `OutputEncoding` to UTF-8, or non-ASCII names come back garbled.
 - A symlinked folder keeps the directory attribute even when dangling, hence the
   reparse-point test before calling an entry a folder.
-- Hard caps: 500 entries per folder, 5 000 in the tree, depth 40, 400 KB per preview.
+- Hard caps: 500 entries per folder, 5 000 in the tree, depth 40, 400 KB per text preview, 20 MB per image.
 - A panel block's `props` are visible to it (`props()`), which is how a jump was tested
   without a mouse: `{"mod": "files-open", "props": {"probe": "/some/path"}}` in the layout,
   a one-shot timer in `init`, then `layout.switch` to rebuild the panel. The probe is gone
@@ -201,7 +204,7 @@ standard library only).
 1. `herdr-app check mods/files-open` prints `check passed`.
 2. With a pane in a folder of mixed types, the panel lists folders first and shows a
    different colour icon for a `.py`, an `.md`, a `.xlsx`, a `.pdf` and a folder.
-3. Clicking a `.py` shows its source with syntax colours; `←` returns to the tree.
+3. Clicking a `.py` shows its source with syntax colours; clicking a `.png` draws it in the panel; `←` returns to the tree.
 4. Clicking the `.pdf` opens it in the OS default app; on a remote pane the header says
    "Downloading from <machine>…" first and the file appears in the cache folder.
 5. Right-clicking a row shows `✓` and paste puts that absolute path in the clipboard.
