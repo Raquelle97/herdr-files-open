@@ -602,9 +602,8 @@ async function fileStamp(abs, on) {
     text = r.stdout;
   } else if (platform() === "windows") {
     const q = String(winpath(abs)).replace(/'/g, "''");
-    const ps = "$i = Get-Item -LiteralPath '" + q + "'; "
-      + "$u = [int64](New-TimeSpan -Start ([datetime]'1970-01-01Z') -End $i.LastWriteTimeUtc).TotalSeconds; "
-      + "'{0} {1}' -f $i.Length, $u";
+    // Ticks, not a parsed date: zh-CN PowerShell rejects '1970-01-01Z'.
+    const ps = "$i = Get-Item -LiteralPath '" + q + "'; '{0} {1}' -f $i.Length, $i.LastWriteTimeUtc.Ticks";
     const r = await exec("powershell", ["-NoProfile", "-Command", ps]);
     commandFailed(r, "Preview");
     text = r.stdout;
@@ -1717,7 +1716,8 @@ export default class Files extends View {
       return;
     }
     if (isPreviewImage(path)) {
-      if (on) this.hint = `Downloading from ${on}…`;
+      this.hint = on ? `Downloading from ${on}…` : "Loading image…";
+      cx.notify();
       cx.spawn(async cx => {
         try {
           const staged = await stagePreviewImage(`${root}/${path}`, on);
@@ -1727,8 +1727,8 @@ export default class Files extends View {
           this.hint = null;
         } catch (e) {
           if (this.file === path && this.current(context)) {
-            const msg = String(e?.message || e);
-            this.fileError = /too large/i.test(msg) ? "Image is too large to preview · double-click to open it" : "Cannot preview this image";
+            const msg = String(e?.message || e).replace(/^Error:\s*/i, "").split(/\r?\n/)[0].slice(0, 180);
+            this.fileError = /too large/i.test(msg) ? "Image is too large to preview · double-click to open it" : (msg || "Cannot preview this image");
             this.hint = null;
           }
         } finally { cx.notify(); }
