@@ -647,6 +647,30 @@ async function pickFiles(title) {
 }
 const split = (s) => String(s ?? "").split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
 
+// Folder picker for "Download to…". On Windows, herdr's `pickFolder` never shows a
+// window here. `FolderBrowserDialog` has the same problem unless its owner form is
+// actually shown: an unshown owner leaves the dialog hidden, which looked like a
+// click that did nothing. The owner is topmost and fully transparent, so only the
+// dialog is on screen, in front of the app. Cancel resolves to null. A broken
+// picker rejects, so the caller can say so.
+async function pickDir(title) {
+  if (platform() !== "windows") {
+    try { return await pickFolder({ prompt: title }); } catch { return null; }
+  }
+  const ps = "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); "
+    + "Add-Type -AssemblyName System.Windows.Forms; "
+    + "[System.Windows.Forms.Application]::EnableVisualStyles(); "
+    + "$o = New-Object System.Windows.Forms.Form; "
+    + "$o.TopMost = $true; $o.ShowInTaskbar = $false; $o.FormBorderStyle = 'None'; $o.Opacity = 0; $o.Show(); "
+    + "$d = New-Object System.Windows.Forms.FolderBrowserDialog; "
+    + "$d.Description = '" + String(title).replace(/'/g, "''") + "'; "
+    + "if ($d.ShowDialog($o) -eq [System.Windows.Forms.DialogResult]::OK) { $d.SelectedPath }; $o.Dispose()";
+  const r = await exec("powershell", ["-NoProfile", "-STA", "-Command", ps], { timeout: 300000 });
+  // exec resolves on a non-zero exit; a thrown picker must not look like Cancel.
+  if (r.code !== 0) throw new Error((r.stderr || "").trim() || "folder picker failed");
+  return split(r.stdout)[0] ?? null;
+}
+
 function location() {
   const space = spaces().find(s => s.active), f = focused();
   const pane = f?.pane ? panes().find(p => p.pane === f.pane) : null;
@@ -1248,7 +1272,16 @@ export default class Files extends View {
     if (!batch.length) return;
     const label = batch.length === 1 ? base(batch[0].path) : `${batch.length} items`;
     cx.spawn(async cx => {
-      const dir = choose ? await pickFolder({ prompt: `Download ${label} to…` }) : await saveDir();
+      let dir;
+      if (choose) {
+        try { dir = await pickDir(`Download ${label} to…`); }
+        catch {
+          this.status = "Could not open the folder picker";
+          cx.notify();
+          this.fade(cx);
+          return;
+        }
+      } else dir = await saveDir();
       if (!dir) return;
       const root = this.root, on = this.on, context = this.context;
       if (!on) {
@@ -1600,8 +1633,20 @@ export default class Files extends View {
     const it = shared("files-open.intent");
     if (!it?.at || it.at === this.intentAt || !this.root) return;
     if (it.at < (this.bornAt ?? 0)) { this.intentAt = it.at; return; }
-    this.intentAt = it.at;
     const path = it.path ?? "";
+    // A remote link click can land before this view has switched to that
+    // machine. Leave the note unread until the context matches, then jump.
+    if (it.what === "goto") {
+      if ((it.on ?? null) !== (this.on ?? null)) {
+        if (Date.now() - it.at < 5000) return;
+        this.intentAt = it.at;
+        return;
+      }
+      this.intentAt = it.at;
+      this.jumpTo(path, cx);
+      return;
+    }
+    this.intentAt = it.at;
     if (it.what === "preview") this.show(path, cx);
     else if (it.what === "open") this.handOff(path, cx);
     else if (it.what === "openwith") this.handOff(path, cx, true);

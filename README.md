@@ -36,6 +36,10 @@ yourself — a block whose content is `{ "mod": "files-open" }`.
   it becomes the root of the tree, the header reads `…/name`, and the up-arrow button beside
   it leads back out (the folder just left re-opens and is selected)
 - click a text file to preview it in the panel; markdown renders as markdown
+- **Ctrl-click** (Cmd-click on macOS) a file or folder link in a remote terminal — the kind
+  pi prints — and the panel jumps to that folder, previewing the file when the link is a file.
+  A link in a local terminal still opens with the system. A hidden panel is shown first; if
+  this layout has no Files panel, a notice says so
 - **click the path in the header** and it turns into a box: type an absolute path, `~`, or
   a name relative to the folder on screen, then Enter. A path to a file opens its folder
   with that file previewed. While the tree sits somewhere else the header reads `…/name`
